@@ -130,7 +130,7 @@ main{grid-template-columns:minmax(0,1fr);grid-template-areas:"stage" "tl" "insp"
 <button id="bDel" title="選択を削除 (Delete)"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>削除</button>
 <button class="ico" id="bUndo" title="元に戻す (Ctrl+Z)"><svg class="i" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3"/></svg></button>
 <button class="ico" id="bRedo" title="やり直す (Ctrl+Y)"><svg class="i" viewBox="0 0 24 24"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3"/></svg></button>
-<label class="zoom" for="zoom">拡大<input type="range" id="zoom" min="15" max="240" value="70"></label>
+<span class="zoom"><button id="bFit" title="タイムライン全体を表示">全体</button><label for="zoom">縮小</label><input type="range" id="zoom" min="0" max="100" value="0" aria-label="タイムラインの拡大縮小（左端で全体表示）"><span>拡大</span></span>
 </div>
 <div class="tlb">
 <div class="lbs"><div></div><div style="--h:66px">映像</div><div style="--h:38px">テキスト</div><div style="--h:42px">音声</div></div>
@@ -144,9 +144,7 @@ main{grid-template-columns:minmax(0,1fr);grid-template-areas:"stage" "tl" "insp"
 </div></div>
 <div id="toast"></div>
 <div id="hid"></div>
-<script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/mp4-muxer.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js"></script>
-<script>
+<script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/mp4-muxer.min.js"></script><script>
 {
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -252,8 +250,11 @@ function seekTo(v){t=Math.max(0,Math.min(total(),v));if(playing){t0=t;w0=perform
 function updTime(){$('#tc').innerHTML=fmt(t)+' <small>/ '+fmt(total())+'</small>';const ph=$('#ph');if(ph)ph.style.left=(t*pps)+'px'}
 
 /* ---------- timeline ---------- */
+let zoomV=0;
+function calcPps(){const T=Math.max(total(),1),cw=$('#sc').clientWidth||600,fit=Math.max(1,(cw-60)/T),mx=Math.max(fit,240);return fit*Math.pow(mx/fit,zoomV/100)}
 function renderTL(){
- const T=total(),wid=Math.max((T+8)*pps,$('#sc').clientWidth||600);
+ if(!drag)pps=calcPps();
+ const T=total(),wid=Math.max(T*pps+60,$('#sc').clientWidth||600);
  const step=[.5,1,2,5,10,15,30,60,120].find(s=>s*pps>=64)||300;
  let ru='';for(let s=0;s*pps<wid;s+=step)ru+=`<i style="left:${s*pps}px">${fmt(s).replace(/\.0$/,'')}</i>`;
  const on=(k,id)=>sel&&sel.k===k&&sel.id===id?' on':'';
@@ -387,7 +388,8 @@ $('#bHome').onclick=()=>seekTo(0);
 $('#bPrev').onclick=()=>{setPlay(false);seekTo(t-fstep())};
 $('#bNext').onclick=()=>{setPlay(false);seekTo(t+fstep())};
 $('#bSplit').onclick=split;$('#bDel').onclick=del;$('#bUndo').onclick=undo;$('#bRedo').onclick=redo;
-$('#zoom').oninput=e=>{pps=+e.target.value;renderTL()};
+$('#zoom').oninput=e=>{zoomV=+e.target.value;renderTL();const sc=$('#sc');sc.scrollLeft=Math.max(0,t*pps-sc.clientWidth/2)};
+$('#bFit').onclick=()=>{zoomV=0;$('#zoom').value=0;renderTL();$('#sc').scrollLeft=0};
 document.addEventListener('keydown',e=>{
  if(exporting||e.target.closest('input,textarea,select'))return;
  const k=e.key.toLowerCase();
@@ -426,69 +428,95 @@ async function mixAudio(T){
 async function doExport(){
  if(exporting)return;const T=total();if(T<=0)return toast('タイムラインが空です');
  if(!window.VideoEncoder||!window.Mp4Muxer)return toast('このブラウザはMP4の書き出しに対応していません。最新のChromeかEdgeでお試しください');
- setPlay(false);exporting=true;cancel=false;result=null;resExt='mp4';$('#ptitle').textContent='MP4に書き出しています';
- $('#ov').classList.add('show');$('#prog').hidden=false;$('#res').hidden=true;prog(0,'準備中…');
+ beginJob('mp4','MP4に書き出しています');
  const [W,H]=dims(),fps=S.set.fps,N=Math.ceil(T*fps);
  try{
-  await document.fonts.ready;
-  const vc=await pickVideo(W,H,fps);if(!vc)throw new Error('このブラウザではH.264で書き出せません');
+  await G(document.fonts.ready);
+  const vc=await G(pickVideo(W,H,fps));if(!vc)throw new Error('このブラウザではH.264で書き出せません');
   prog(.01,'音声をまとめています…');
-  const ab=await mixAudio(T),ac=ab?await pickAudio():null;
+  const ab=await G(mixAudio(T)),ac=ab?await G(pickAudio()):null;
   const target=new Mp4Muxer.ArrayBufferTarget();
   const muxer=new Mp4Muxer.Muxer({target,video:{codec:'avc',width:W,height:H,frameRate:fps},audio:ac?{codec:ac.name,numberOfChannels:2,sampleRate:48000}:undefined,fastStart:'in-memory',firstTimestampBehavior:'offset'});
   let err=null;
-  const venc=new VideoEncoder({output:(ch,meta)=>muxer.addVideoChunk(ch,meta),error:e=>err=e});venc.configure(vc);
+  const venc=new VideoEncoder({output:(ch,meta)=>muxer.addVideoChunk(ch,meta),error:e=>err=e});venc.configure(vc);encs.push(venc);
   if(ac){prog(.03,'音声を変換しています…');
-   const aenc=new AudioEncoder({output:(ch,meta)=>muxer.addAudioChunk(ch,meta),error:e=>err=e});aenc.configure(ac.c);
+   const aenc=new AudioEncoder({output:(ch,meta)=>muxer.addAudioChunk(ch,meta),error:e=>err=e});aenc.configure(ac.c);encs.push(aenc);
    const L=ab.getChannelData(0),R=ab.getChannelData(1),CH=4800;
-   for(let off=0;off<ab.length;off+=CH){const n=Math.min(CH,ab.length-off),d=new Float32Array(n*2);d.set(L.subarray(off,off+n),0);d.set(R.subarray(off,off+n),n);
+   for(let off=0,k=0;off<ab.length;off+=CH,k++){
+    if(k%50===0)await G(sleep(0));
+    const n=Math.min(CH,ab.length-off),d=new Float32Array(n*2);d.set(L.subarray(off,off+n),0);d.set(R.subarray(off,off+n),n);
     const ad=new AudioData({format:'f32-planar',sampleRate:48000,numberOfFrames:n,numberOfChannels:2,timestamp:Math.round(off/48000*1e6),data:d});aenc.encode(ad);ad.close()}
-   await aenc.flush();aenc.close()}
+   await G(aenc.flush());aenc.close()}
   const oc=document.createElement('canvas');oc.width=W;oc.height=H;const c2=oc.getContext('2d');
   for(let i=0;i<N;i++){
    if(cancel)throw new Error('cancel');if(err)throw err;
    const tt=i/fps,o=clipAt(tt);
-   if(o&&o.c.kind==='video'){const m=media.get(o.c.mediaId);if(m)await seek(m.el,Math.min(m.dur-.001,o.c.in+tt-o.s))}
+   if(o&&o.c.kind==='video'){const m=media.get(o.c.mediaId);if(m)await G(seek(m.el,Math.min(m.dur-.001,o.c.in+tt-o.s)))}
    render(c2,W,H,tt);
    const fr=new VideoFrame(oc,{timestamp:Math.round(i*1e6/fps),duration:Math.round(1e6/fps)});venc.encode(fr,{keyFrame:i%(fps*2)===0});fr.close();
-   while(venc.encodeQueueSize>6)await new Promise(r=>setTimeout(r,4));
+   while(venc.encodeQueueSize>6)await G(sleep(4));
    if(i%5===0)prog(.05+.93*i/N,`映像を書き出しています… ${fmt(tt)} / ${fmt(T)}`);
   }
-  await venc.flush();venc.close();muxer.finalize();
+  await G(venc.flush());venc.close();muxer.finalize();if(cancel)throw new Error('cancel');
   result=new Blob([target.buffer],{type:'video/mp4'});
   prog(1,'完了');
   $('#prog').hidden=true;$('#res').hidden=false;
   $('#rinfo').textContent=`${W}×${H}・${fps}fps・${fmt(T)}・${(result.size/1048576).toFixed(1)}MB${ac?'':(ab?'（音声はこのブラウザで変換できないため含まれていません）':'・音声なし')}`;
   $('#rvid').src=URL.createObjectURL(result);
- }catch(e){$('#ov').classList.remove('show');if(e&&e.message==='cancel')toast('書き出しを中止しました');else{console.error(e);toast('書き出しに失敗しました：'+(e&&e.message||e))}}
- finally{exporting=false;sync();draw()}
+ }catch(e){failJob(e)}
+ finally{endJob()}
 }
-let resExt='mp4';
+/* MP3: lamejs encodes with the bit reservoir off, so every frame stands alone.
+   The mix is cut into frame-aligned parts, each encoded in its own worker with a few
+   frames of lead-in and lead-out, and only the frames that belong to each part are kept. */
+const LAME='https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js';
+const I16='const i16=f=>{const o=new Int16Array(f.length);for(let i=0;i<f.length;i++){const s=Math.max(-1,Math.min(1,f[i]));o[i]=s<0?s*32768:s*32767}return o};';
+const WSRC=`importScripts('${LAME}');${I16}
+onmessage=e=>{const{L,R}=e.data,enc=new lamejs.Mp3Encoder(2,48000,192),parts=[],B=1152*20;let n=0;
+for(let o=0;o<L.length;o+=B){const b=enc.encodeBuffer(i16(L.subarray(o,o+B)),i16(R.subarray(o,o+B)));if(b.length){parts.push(b);n+=b.length}postMessage({p:Math.min(B,L.length-o)})}
+const f=enc.flush();if(f.length){parts.push(f);n+=f.length}const out=new Uint8Array(n);let k=0;for(const p of parts){out.set(new Uint8Array(p.buffer,p.byteOffset,p.length),k);k+=p.length}
+postMessage({out},[out.buffer])}`;
+function mp3Frames(u){const BR=[0,32,40,48,56,64,80,96,112,128,160,192,224,256,320],SRS=[44100,48000,32000],fr=[];let i=0;
+ while(i+4<=u.length){if(u[i]!==255||(u[i+1]&0xE0)!==0xE0){i++;continue}const br=BR[u[i+2]>>4],sr=SRS[(u[i+2]>>2)&3];if(!br||!sr){i++;continue}const len=Math.floor(144000*br/sr)+((u[i+2]>>1)&1);fr.push([i,len]);i+=len}return fr}
+let wurl=null;
+function encodePart(L,R,onp){return new Promise((res,rej)=>{if(!wurl)wurl=URL.createObjectURL(new Blob([WSRC],{type:'text/javascript'}));const w=new Worker(wurl);workers.push(w);
+ w.onmessage=e=>{if(e.data.out){w.terminate();res(e.data.out)}else onp(e.data.p)};w.onerror=e=>{w.terminate();rej(new Error(e.message||'MP3変換でエラーが起きました'))};
+ w.postMessage({L,R},[L.buffer,R.buffer])})}
 async function doMp3(){
  if(exporting)return;const T=total();if(T<=0)return toast('タイムラインが空です');
- if(!window.lamejs)return toast('MP3変換の部品を読み込めませんでした。ページを再読み込みしてください');
- setPlay(false);exporting=true;cancel=false;result=null;resExt='mp3';$('#ptitle').textContent='MP3に書き出しています';
- $('#ov').classList.add('show');$('#prog').hidden=false;$('#res').hidden=true;prog(0,'音声をまとめています…');
+ beginJob('mp3','MP3に書き出しています');prog(0,'音声をまとめています…');
  try{
-  const ab=await mixAudio(T);if(!ab)throw new Error('タイムラインに音声がありません');
-  const enc=new lamejs.Mp3Encoder(2,48000,192),parts=[],L=ab.getChannelData(0),R=ab.getChannelData(1),B=1152*20;
-  const i16=f=>{const o=new Int16Array(f.length);for(let i=0;i<f.length;i++){const s=Math.max(-1,Math.min(1,f[i]));o[i]=s<0?s*32768:s*32767}return o};
-  for(let off=0;off<ab.length;off+=B){
-   if(cancel)throw new Error('cancel');
-   const b=enc.encodeBuffer(i16(L.subarray(off,off+B)),i16(R.subarray(off,off+B)));if(b.length)parts.push(new Uint8Array(b));
-   if((off/B)%20===0){prog(.1+.88*off/ab.length,`MP3に変換しています… ${fmt(off/48000)} / ${fmt(T)}`);await new Promise(r=>setTimeout(r,0))}
+  const ab=await G(mixAudio(T));if(!ab)throw new Error('タイムラインに音声がありません');
+  const FS=1152,PRE=8,len=ab.length,F=Math.ceil(len/FS),L=ab.getChannelData(0),R=ab.getChannelData(1);
+  const nW=Math.max(1,Math.min(8,(navigator.hardwareConcurrency||4)-1,Math.floor(T/6))),per=Math.ceil(F/nW);
+  let done=0;const totalIn=[];
+  const jobs=[];
+  for(let k=0;k<nW;k++){
+   const f0=k*per,f1=Math.min(F,(k+1)*per);if(f0>=f1)break;
+   const last=f1>=F,a0=Math.max(0,f0-PRE),s0=a0*FS,s1=last?len:Math.min(len,(f1+PRE)*FS);
+   totalIn.push(s1-s0);
+   jobs.push(encodePart(L.slice(s0,s1),R.slice(s0,s1),p=>{done+=p;prog(.05+.93*done/totalIn.reduce((a,b)=>a+b,0),`MP3に変換しています…（${jobs.length}つ同時に処理中）`)})
+    .then(u=>{const fr=mp3Frames(u),skip=f0-a0,keep=last?fr.length-skip:f1-f0;return fr.slice(skip,skip+keep).map(([o,l])=>u.subarray(o,o+l))}));
   }
-  const e=enc.flush();if(e.length)parts.push(new Uint8Array(e));
+  const parts=(await G(Promise.all(jobs))).flat();
   result=new Blob(parts,{type:'audio/mpeg'});prog(1,'完了');
   $('#prog').hidden=true;$('#res').hidden=false;
   $('#rinfo').textContent=`MP3・192kbps・ステレオ・${fmt(T)}・${(result.size/1048576).toFixed(1)}MB`;
   $('#rvid').src=URL.createObjectURL(result);
- }catch(e){$('#ov').classList.remove('show');if(e&&e.message==='cancel')toast('書き出しを中止しました');else{console.error(e);toast('書き出しに失敗しました：'+(e&&e.message||e))}}
- finally{exporting=false;sync();draw()}
+ }catch(e){failJob(e)}
+ finally{endJob()}
 }
+let resExt='mp4',stopP=null,stopRej=null,workers=[],encs=[];
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const G=p=>Promise.race([p,stopP]);
+function beginJob(ext,title){setPlay(false);exporting=true;cancel=false;result=null;resExt=ext;$('#ptitle').textContent=title;
+ $('#ov').classList.add('show');$('#prog').hidden=false;$('#res').hidden=true;prog(0,'準備中…');
+ stopP=new Promise((_,rej)=>{stopRej=()=>rej(new Error('cancel'))});stopP.catch(()=>{})}
+function endJob(){exporting=false;stopRej=null;workers.forEach(w=>w.terminate());workers=[];encs.forEach(e=>{try{if(e.state!=='closed')e.close()}catch(_){}});encs=[];sync();draw()}
+function failJob(e){$('#ov').classList.remove('show');if(cancel||(e&&e.message==='cancel'))return;console.error(e);toast('書き出しに失敗しました：'+(e&&e.message||e))}
 $('#bMp3').onclick=doMp3;
 $('#bExport').onclick=doExport;
-$('#bCancel').onclick=()=>{cancel=true};
+$('#bCancel').onclick=()=>{if(!exporting)return;cancel=true;if(stopRej)stopRej();workers.forEach(w=>w.terminate());workers=[];$('#ov').classList.remove('show');toast('書き出しを中止しました')};
 $('#bClose').onclick=()=>{$('#ov').classList.remove('show');$('#rvid').pause()};
 $('#bSave').onclick=async()=>{if(!result)return;const name='video-'+new Date().toLocaleDateString('sv').replace(/-/g,'')+'.'+resExt;const d=await dlP;
  if(d){try{await d.save({filename:name,data:result});toast('保存しました')}catch(e){if(e&&e.code!=='declined')toast('保存できませんでした：'+(e.message||e.code))}}
